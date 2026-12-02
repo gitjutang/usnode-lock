@@ -145,13 +145,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var currentTrafficPct: Double?
     var networkItem: NSMenuItem!
     var networkTimer: Timer?
+    var networkLabelTimer: Timer?
+    var networkLabelIndex = 0
     var wiredLink = InterfaceLink(connected: false, ipv4: nil)
     var zteLink = InterfaceLink(connected: false, ipv4: nil)
+    var wifiLink = InterfaceLink(connected: false, ipv4: nil)
     var defaultNetworkDevice: String?
     var lastNetworkPriority: Bool?
 
     let wiredDevice = "en8"
     let backupDevice = "en7"
+    let wifiDevice = "en0"
     let wiredService = "SZNX LAN 100M"
     let backupService = "直连路由器"
 
@@ -230,6 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         restartAnimationTimer(force: true)
         updateNetworkStatus()
         networkTimer = Timer.scheduledTimer(timeInterval: 2.0, target: self, selector: #selector(updateNetworkStatus), userInfo: nil, repeats: true)
+        networkLabelTimer = Timer.scheduledTimer(timeInterval: 3.0, target: self, selector: #selector(rotateNetworkLabel), userInfo: nil, repeats: true)
         renderStatusTitle()
     }
 
@@ -268,9 +273,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.image = FanAnimation.frames[fanFrame]
     }
 
+    @objc func rotateNetworkLabel() {
+        networkLabelIndex = (networkLabelIndex + 1) % 3
+        renderStatusTitle()
+    }
+
     @objc func updateNetworkStatus() {
         wiredLink = interfaceLink(device: wiredDevice)
         zteLink = interfaceLink(device: backupDevice)
+        wifiLink = interfaceLink(device: wifiDevice)
         defaultNetworkDevice = defaultInterface()
 
         let desiredPriority: Bool?
@@ -294,14 +305,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let zteText = zteLink.connected
             ? "ZTE \(zteLink.ipv4 ?? "-")"
             : "ZTE 断线"
+        let wifiText = wifiLink.connected
+            ? "WiFi \(wifiLink.ipv4 ?? "-")"
+            : "WiFi 断线"
         let defaultText: String
         switch defaultNetworkDevice {
         case wiredDevice: defaultText = "默认有线"
         case backupDevice: defaultText = "默认 ZTE"
-        case "en0": defaultText = "默认 Wi-Fi"
+        case wifiDevice: defaultText = "默认 WiFi"
         default: defaultText = "默认未知"
         }
-        networkItem.title = "网络：\(wiredText) · \(zteText) · \(defaultText)"
+        networkItem.title = "网络：\(wiredText) · \(zteText) · \(wifiText) · \(defaultText)"
         renderStatusTitle()
     }
 
@@ -463,20 +477,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        let wiredActive = defaultNetworkDevice == wiredDevice
-        let zteActive = defaultNetworkDevice == backupDevice
-        let wiredColor: NSColor = wiredLink.connected
-            ? (wiredActive ? .systemGreen : .systemOrange)
-            : .systemRed
-        let zteColor: NSColor = zteLink.connected
-            ? (zteActive ? .systemGreen : NSColor.white.withAlphaComponent(0.55))
-            : .systemRed
-        label.append(NSAttributedString(string: "\u{2009}有线", attributes: [
-            .foregroundColor: wiredColor,
-            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-        ]))
-        label.append(NSAttributedString(string: "\u{2009}ZTE", attributes: [
-            .foregroundColor: zteColor,
+        let networkNames = ["有线", "ZTE", "WiFi"]
+        let networkDevices = [wiredDevice, backupDevice, wifiDevice]
+        let networkLinks = [wiredLink, zteLink, wifiLink]
+        let networkIndex = networkLabelIndex % networkNames.count
+        let networkLink = networkLinks[networkIndex]
+        let networkColor: NSColor
+        if !networkLink.connected {
+            networkColor = .systemRed
+        } else if defaultNetworkDevice == networkDevices[networkIndex] {
+            networkColor = .systemGreen
+        } else {
+            networkColor = NSColor.white.withAlphaComponent(0.55)
+        }
+        label.append(NSAttributedString(string: "\u{2009}" + networkNames[networkIndex], attributes: [
+            .foregroundColor: networkColor,
             .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
         ]))
         button.attributedTitle = label
@@ -492,6 +507,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         tip += wiredLink.connected ? " · 有线在线" : " · 有线断线"
         tip += zteLink.connected ? " · ZTE 在线" : " · ZTE 断线"
+        tip += wifiLink.connected ? " · WiFi 在线" : " · WiFi 断线"
         button.toolTip = tip
     }
 
