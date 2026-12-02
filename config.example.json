@@ -1,0 +1,15 @@
+{
+  "node_keyword": "美国",
+  "prefer_tier": "1.5x",
+  "usa_markers": ["美国", "US", "United States"],
+  "main_group": "苏菲家宽",
+  "foreign_groups": [
+    "🐟 漏网之鱼", "📢 谷歌服务", "🤖 AI服务", "🎞️ 国际流媒体", "🎵 TikTok",
+    "📲 电报消息", "🎥 奈飞视频", "📹 油管视频", "🍎 苹果服务", "Ⓜ️ 微软服务"
+  ],
+  "ad_group": "🛑 广告拦截",
+  "mode": "rule",
+  "warn_pct": 85,
+  "urgent_pct": 95,
+  "subscription_url": null
+}
