@@ -4,7 +4,7 @@
 
 > Lock all foreign traffic to a single US node in Clash Verge, keep domestic traffic direct, and watch the remaining quota from the macOS menu bar.
 
-![菜单栏](docs/screenshot.png)
+![菜单栏](screenshot.png)
 
 ## 功能
 
