@@ -1,14 +1,143 @@
 import Cocoa
+import Darwin
+
+final class CPUReader {
+    private var previous: host_cpu_load_info_data_t?
+
+    func sample() -> Double {
+        var info = host_cpu_load_info_data_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size
+        )
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+
+        let current = info
+        defer { previous = current }
+        guard let prev = previous else { return 0 }
+
+        let user = Double(current.cpu_ticks.0 &- prev.cpu_ticks.0)
+        let system = Double(current.cpu_ticks.1 &- prev.cpu_ticks.1)
+        let idle = Double(current.cpu_ticks.2 &- prev.cpu_ticks.2)
+        let nice = Double(current.cpu_ticks.3 &- prev.cpu_ticks.3)
+        let total = user + system + idle + nice
+        return total > 0 ? (user + system + nice) / total * 100 : 0
+    }
+}
+
+enum FanAnimation {
+    static let frameCount = 12
+    static let frames: [NSImage] = (0..<frameCount).map { makeFrame($0) }
+
+    private static func makeFrame(_ frame: Int) -> NSImage {
+        let phase = Double(frame) / Double(frameCount) * 2 * Double.pi
+
+        let image = NSImage(size: NSSize(width: 26, height: 24), flipped: false) { _ in
+            let red = NSColor.systemRed
+            let center = NSPoint(x: 13, y: 13.4)
+            let radius: CGFloat = 10.1
+
+            // Small stand
+            let stem = NSBezierPath()
+            stem.move(to: NSPoint(x: center.x, y: 3.2))
+            stem.line(to: NSPoint(x: center.x, y: 1.4))
+            stem.lineWidth = 1.5
+            stem.lineCapStyle = .round
+            red.withAlphaComponent(0.8).setStroke()
+            stem.stroke()
+
+            let base = NSBezierPath()
+            base.move(to: NSPoint(x: center.x - 4.0, y: 1.3))
+            base.line(to: NSPoint(x: center.x + 4.0, y: 1.3))
+            base.lineWidth = 1.5
+            base.lineCapStyle = .round
+            red.withAlphaComponent(0.8).setStroke()
+            base.stroke()
+
+            // Rotating fan blades
+            for index in 0..<4 {
+                let blade = NSBezierPath()
+                blade.move(to: NSPoint(x: 0, y: 1.8))
+                blade.curve(
+                    to: NSPoint(x: 0, y: 9.1),
+                    controlPoint1: NSPoint(x: 3.9, y: 2.6),
+                    controlPoint2: NSPoint(x: 4.7, y: 7.9)
+                )
+                blade.curve(
+                    to: NSPoint(x: 0, y: 1.8),
+                    controlPoint1: NSPoint(x: -1.1, y: 7.4),
+                    controlPoint2: NSPoint(x: -1.6, y: 4.0)
+                )
+                var transform = AffineTransform()
+                transform.translate(x: center.x, y: center.y)
+                transform.rotate(byRadians: phase + Double(index) * Double.pi / 2)
+                blade.transform(using: transform)
+                red.withAlphaComponent(index.isMultiple(of: 2) ? 0.95 : 0.78).setFill()
+                blade.fill()
+            }
+
+            // Fan cage
+            let cageRect = NSRect(
+                x: center.x - radius,
+                y: center.y - radius,
+                width: radius * 2,
+                height: radius * 2
+            )
+            let cage = NSBezierPath(ovalIn: cageRect)
+            cage.lineWidth = 1.15
+            red.withAlphaComponent(0.82).setStroke()
+            cage.stroke()
+
+            let innerRing = NSBezierPath(ovalIn: cageRect.insetBy(dx: 2.8, dy: 2.8))
+            innerRing.lineWidth = 0.65
+            red.withAlphaComponent(0.36).setStroke()
+            innerRing.stroke()
+
+            // Center hub
+            let hubRect = NSRect(x: center.x - 2.0, y: center.y - 2.0, width: 4.0, height: 4.0)
+            let hub = NSBezierPath(ovalIn: hubRect)
+            red.setFill()
+            hub.fill()
+            hub.lineWidth = 0.8
+            NSColor.white.withAlphaComponent(0.75).setStroke()
+            hub.stroke()
+
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+}
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    let statusAutosaveName = "USNodeLock"
     var item: NSStatusItem!
     var timer: Timer?
     var lockItem: NSMenuItem!
+    var cpuItem: NSMenuItem!
     var leftItem: NSMenuItem!
     var nodeItem: NSMenuItem!
     var expireItem: NSMenuItem!
     var statusLine: NSMenuItem!
     var busy = false
+    var lastLeft: Double?
+    var lastPct: Double?
+    var lastDays: Double?
+    var lastExpire: Double?
+    var cpuReader = CPUReader()
+    var cpuPercent = 0.0
+    var animationTimer: Timer?
+    var animationIntervalValue: TimeInterval = 0
+    var cpuTimer: Timer?
+    var fanFrame = 0
+    var nodeKnown = false
+    var currentIsUS = false
+    var currentTrafficText = ""
+    var currentTrafficPct: Double?
 
     var scriptPath: String {
         let bundle = Bundle.main.bundleURL
@@ -17,10 +146,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let python = "/usr/bin/python3"
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        let defaults = UserDefaults.standard
+        let positionKey = "NSStatusItem Preferred Position \(statusAutosaveName)"
+        if defaults.object(forKey: positionKey) == nil {
+            defaults.set(220, forKey: positionKey)
+        }
+
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.autosaveName = statusAutosaveName
+        item.isVisible = true
         item.button?.title = "…"
+        item.button?.image = FanAnimation.frames[0]
+        item.button?.imagePosition = .imageLeading
+        item.button?.imageScaling = .scaleProportionallyDown
+        item.button?.imageHugsTitle = true
+        item.button?.toolTip = "CPU · 美国专线状态"
 
         let menu = NSMenu()
+        cpuItem = NSMenuItem(title: "CPU：读取中…", action: nil, keyEquivalent: "")
+        cpuItem.isEnabled = false
+        menu.addItem(cpuItem)
+
         statusLine = NSMenuItem(title: "读取中…", action: nil, keyEquivalent: "")
         statusLine.isEnabled = false
         menu.addItem(statusLine)
@@ -59,23 +205,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         refresh()
         timer = Timer.scheduledTimer(timeInterval: 600, target: self, selector: #selector(refreshNow), userInfo: nil, repeats: true)
+        _ = cpuReader.sample()
+        cpuTimer = Timer.scheduledTimer(timeInterval: 1.0, target: self, selector: #selector(updateCPU), userInfo: nil, repeats: true)
+        restartAnimationTimer(force: true)
+        renderStatusTitle()
     }
 
     @objc func refreshNow() { refresh() }
+
+    func animationInterval() -> TimeInterval {
+        let cpu = min(max(cpuPercent, 0), 100)
+        return 0.22 - 0.17 * (cpu / 100)
+    }
+
+    func restartAnimationTimer(force: Bool = false) {
+        let next = animationInterval()
+        if !force, animationTimer?.isValid == true, abs(animationIntervalValue - next) < 0.03 {
+            return
+        }
+        animationTimer?.invalidate()
+        animationIntervalValue = next
+        animationTimer = Timer.scheduledTimer(
+            timeInterval: next,
+            target: self,
+            selector: #selector(tickAnimation),
+            userInfo: nil,
+            repeats: true
+        )
+    }
+
+    @objc func updateCPU() {
+        cpuPercent = cpuReader.sample()
+        cpuItem.title = String(format: "CPU：%.1f%%（每秒刷新）", cpuPercent)
+        restartAnimationTimer()
+        renderStatusTitle()
+    }
+
+    @objc func tickAnimation() {
+        fanFrame = (fanFrame + 1) % FanAnimation.frameCount
+        item.button?.image = FanAnimation.frames[fanFrame]
+    }
 
     @objc func refresh() {
         guard !busy else { return }
         busy = true
         guard let data = run(arguments: ["--json"]),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            setTitle("—", color: .secondaryLabelColor)
+            nodeKnown = false
+            renderStatusTitle()
             leftItem.title = "读取失败（Clash 未运行？）"
             busy = false
             return
         }
+        let isUS = (obj["is_us"] as? Bool) ?? false
+        let node = (obj["node"] as? String) ?? "未知"
+        nodeKnown = true
+        nodeItem.title = "节点：" + (isUS ? "美国 ✔" : "非美国 ✘") + "  " + node
+
         guard (obj["ok"] as? Bool) == true else {
-            setTitle("—", color: .secondaryLabelColor)
-            leftItem.title = "流量：" + ((obj["msg"] as? String) ?? "未知")
+            let msg = (obj["msg"] as? String) ?? "未知"
+            statusLine.title = "流量读取失败：" + msg
+            if let left = lastLeft {
+                setStatus(us: isUS, value: String(format: "%.0fG", left), pct: lastPct)
+                leftItem.title = String(format: "上次：剩余 %.1f GB（已用 %.1f%%）", left, lastPct ?? 0)
+            } else {
+                setStatus(us: isUS, value: "", pct: nil)
+                leftItem.title = isUS ? "美国节点正常，订阅用量暂时读取失败" : "当前不是美国节点"
+            }
+            if let expire = lastExpire, expire > 0, let days = lastDays {
+                let df = DateFormatter()
+                df.dateFormat = "yyyy-MM-dd"
+                expireItem.title = "到期（上次）：\(df.string(from: Date(timeIntervalSince1970: expire)))（\(Int(days)) 天）"
+            } else {
+                expireItem.title = "到期：暂时无法读取"
+            }
             busy = false
             return
         }
@@ -83,14 +286,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let pct = obj["pct"] as? Double ?? 0
         let days = obj["days"] as? Double ?? 0
         let expire = obj["expire"] as? Double ?? 0
-        let isUS = (obj["is_us"] as? Bool) ?? false
-        let node = (obj["node"] as? String) ?? "未知"
 
-        let color: NSColor = !isUS ? .systemRed
-            : (pct >= 95 ? .systemRed : (pct >= 85 ? .systemOrange : .systemGreen))
-        setTitle(us: isUS, value: String(format: "%.0fG", left), color: color)
+        lastLeft = left
+        lastPct = pct
+        lastDays = days
+        lastExpire = expire
+        setStatus(us: isUS, value: String(format: "%.0fG", left), pct: pct)
         statusLine.title = String(format: "剩余 %.1f GB（已用 %.1f%%）", left, pct)
-        nodeItem.title = "节点：" + (isUS ? "美国 ✔" : "非美国 ✘") + "  " + node
         if expire > 0 {
             let df = DateFormatter()
             df.dateFormat = "yyyy-MM-dd"
@@ -103,26 +305,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         busy = false
     }
 
-    func setTitle(_ text: String, color: NSColor) {
-        guard let button = item.button else { return }
-        button.attributedTitle = NSAttributedString(string: text, attributes: [
-            .foregroundColor: color,
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-        ])
+    func setStatus(us: Bool, value: String, pct: Double?) {
+        nodeKnown = true
+        currentIsUS = us
+        currentTrafficText = value
+        currentTrafficPct = pct
+        renderStatusTitle()
     }
 
-    func setTitle(us: Bool, value: String, color: NSColor) {
+    func renderStatusTitle() {
         guard let button = item.button else { return }
         let label = NSMutableAttributedString()
-        label.append(NSAttributedString(string: us ? "美国" : "非美国", attributes: [
-            .foregroundColor: us ? NSColor.systemGreen : NSColor.systemRed,
-            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-        ]))
-        label.append(NSAttributedString(string: " " + value, attributes: [
-            .foregroundColor: color,
+
+        label.append(NSAttributedString(string: String(format: "CPU %.0f%%", cpuPercent), attributes: [
+            .foregroundColor: NSColor.white,
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
         ]))
+
+        if nodeKnown {
+            label.append(NSAttributedString(string: "\u{2009}"))
+            label.append(NSAttributedString(string: currentIsUS ? "美国" : "非美国", attributes: [
+                .foregroundColor: currentIsUS ? NSColor.systemGreen : NSColor.systemRed,
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+            ]))
+            if !currentTrafficText.isEmpty {
+                let valueColor: NSColor
+                if let pct = currentTrafficPct {
+                    valueColor = pct >= 95 ? .systemRed : (pct >= 90 ? .systemOrange : .white)
+                } else {
+                    valueColor = .white
+                }
+                label.append(NSAttributedString(string: "\u{2009}" + currentTrafficText, attributes: [
+                    .foregroundColor: valueColor,
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+                ]))
+            }
+        }
         button.attributedTitle = label
+
+        var tip = String(format: "CPU %.0f%%", cpuPercent)
+        if nodeKnown {
+            tip += currentIsUS ? " · 美国" : " · 非美国"
+            if !currentTrafficText.isEmpty {
+                tip += " · 剩余 \(currentTrafficText)"
+            } else {
+                tip += " · 流量暂时读取失败"
+            }
+        }
+        button.toolTip = tip
     }
 
     func run(arguments: [String]) -> Data? {
