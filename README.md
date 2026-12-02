@@ -1,10 +1,10 @@
 # US Node Lock · 美国专线锁定
 
-把 **Clash Verge** 的外网流量锁定到一个美国节点，国内流量保持直连；菜单栏常驻显示红色风扇、CPU、美国状态与剩余流量，流量快用完时提醒。
+把 **Clash Verge** 的外网流量锁定到一个美国节点，国内流量保持直连；菜单栏常驻显示红色风扇、CPU、美国状态、剩余流量，以及「有线 / ZTE」网络状态，流量快用完时提醒。
 
 > Lock all foreign traffic to a single US node in Clash Verge, keep domestic traffic direct, and watch the remaining quota from the macOS menu bar.
 
-![菜单栏：红色风扇、CPU、美国状态与剩余流量](screenshot.png)
+![菜单栏：红色风扇、CPU、美国状态、剩余流量、有线与 ZTE](screenshot.png)
 
 ## 功能
 
@@ -12,6 +12,7 @@
 - **国内直连**：强制 `rule` 模式，`GeoIP CN → DIRECT`，不浪费流量
 - **广告本地拦截**：广告分组设为 `REJECT`，不再把广告送去美国
 - **菜单栏**：`[红色风扇] CPU 24% 美国 57G`；风扇转速随 CPU 升高而加快，CPU 每秒刷新。美国节点正常时显示绿色，切到非美国节点时显示红色 `非美国`；余量正常为白色，已用 90% 显示橙色、95% 显示红色
+- **网络状态与自动切换**：菜单栏显示「有线 / ZTE」。有线是 SZNX 电信有线 `en8`，ZTE 是直连路由器 `en7`；有线在线时自动优先走 `en8`，断线后自动切到 ZTE，恢复后自动切回。当前默认线路显示绿色，备用线路显示灰色
 - **状态稳定**：余量优先读 Clash Verge 本地缓存，订阅接口暂时失败也不会丢失美国状态
 - **流量提醒**：已用 85% 起发送系统通知，95% 时告急；可选每小时检查
 - **自动探测**：首次运行自动识别节点、主分组、对外分组，写入 `~/.config/usnode-lock/config.json`

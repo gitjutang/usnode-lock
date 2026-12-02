@@ -29,6 +29,11 @@ final class CPUReader {
     }
 }
 
+struct InterfaceLink {
+    let connected: Bool
+    let ipv4: String?
+}
+
 enum FanAnimation {
     static let frameCount = 12
     static let frames: [NSImage] = (0..<frameCount).map { makeFrame($0) }
@@ -138,6 +143,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var currentIsUS = false
     var currentTrafficText = ""
     var currentTrafficPct: Double?
+    var networkItem: NSMenuItem!
+    var networkTimer: Timer?
+    var wiredLink = InterfaceLink(connected: false, ipv4: nil)
+    var zteLink = InterfaceLink(connected: false, ipv4: nil)
+    var defaultNetworkDevice: String?
+    var lastNetworkPriority: Bool?
+
+    let wiredDevice = "en8"
+    let backupDevice = "en7"
+    let wiredService = "SZNX LAN 100M"
+    let backupService = "直连路由器"
 
     var scriptPath: String {
         let bundle = Bundle.main.bundleURL
@@ -183,6 +199,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         expireItem.isEnabled = false
         menu.addItem(expireItem)
 
+        networkItem = NSMenuItem(title: "网络：检测中…", action: nil, keyEquivalent: "")
+        networkItem.isEnabled = false
+        menu.addItem(networkItem)
+
         menu.addItem(NSMenuItem.separator())
 
         lockItem = NSMenuItem(title: "重新锁定美国专线", action: #selector(relock), keyEquivalent: "l")
@@ -208,6 +228,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = cpuReader.sample()
         cpuTimer = Timer.scheduledTimer(timeInterval: 1.0, target: self, selector: #selector(updateCPU), userInfo: nil, repeats: true)
         restartAnimationTimer(force: true)
+        updateNetworkStatus()
+        networkTimer = Timer.scheduledTimer(timeInterval: 2.0, target: self, selector: #selector(updateNetworkStatus), userInfo: nil, repeats: true)
         renderStatusTitle()
     }
 
@@ -244,6 +266,105 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func tickAnimation() {
         fanFrame = (fanFrame + 1) % FanAnimation.frameCount
         item.button?.image = FanAnimation.frames[fanFrame]
+    }
+
+    @objc func updateNetworkStatus() {
+        wiredLink = interfaceLink(device: wiredDevice)
+        zteLink = interfaceLink(device: backupDevice)
+        defaultNetworkDevice = defaultInterface()
+
+        let desiredPriority: Bool?
+        if wiredLink.connected {
+            desiredPriority = true
+        } else if zteLink.connected {
+            desiredPriority = false
+        } else {
+            desiredPriority = nil
+        }
+
+        if let primaryFirst = desiredPriority,
+           lastNetworkPriority != primaryFirst,
+           applyNetworkPriority(primaryFirst: primaryFirst) {
+            lastNetworkPriority = primaryFirst
+        }
+
+        let wiredText = wiredLink.connected
+            ? "有线 \(wiredLink.ipv4 ?? "-")"
+            : "有线断线"
+        let zteText = zteLink.connected
+            ? "ZTE \(zteLink.ipv4 ?? "-")"
+            : "ZTE 断线"
+        let defaultText: String
+        switch defaultNetworkDevice {
+        case wiredDevice: defaultText = "默认有线"
+        case backupDevice: defaultText = "默认 ZTE"
+        case "en0": defaultText = "默认 Wi-Fi"
+        default: defaultText = "默认未知"
+        }
+        networkItem.title = "网络：\(wiredText) · \(zteText) · \(defaultText)"
+        renderStatusTitle()
+    }
+
+    func interfaceLink(device: String) -> InterfaceLink {
+        let result = runCommand("/sbin/ifconfig", [device])
+        let connected = result.output.contains("status: active")
+        var ipv4: String?
+        for rawLine in result.output.split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("inet ") else { continue }
+            ipv4 = line.split(separator: " ").dropFirst().first.map(String.init)
+            break
+        }
+        return InterfaceLink(connected: connected && ipv4 != nil, ipv4: ipv4)
+    }
+
+    func defaultInterface() -> String? {
+        let result = runCommand("/sbin/route", ["-n", "get", "default"])
+        for rawLine in result.output.split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("interface:") {
+                return line.replacingOccurrences(of: "interface:", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    func serviceOrder() -> [String] {
+        let result = runCommand("/usr/sbin/networksetup", ["-listnetworkserviceorder"])
+        var services: [String] = []
+        for rawLine in result.output.split(separator: "\n") {
+            let line = String(rawLine)
+            guard line.hasPrefix("("), let close = line.firstIndex(of: ")") else { continue }
+            let name = line[line.index(after: close)...].trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty { services.append(name) }
+        }
+        return services
+    }
+
+    @discardableResult
+    func applyNetworkPriority(primaryFirst: Bool) -> Bool {
+        let existing = serviceOrder()
+        guard existing.contains(wiredService), existing.contains(backupService) else { return false }
+        let first = primaryFirst ? wiredService : backupService
+        let second = primaryFirst ? backupService : wiredService
+        let desired = [first, second] + existing.filter { $0 != first && $0 != second }
+        guard desired != existing else { return true }
+        let result = runCommand("/usr/sbin/networksetup", ["-ordernetworkservices"] + desired)
+        return result.status == 0
+    }
+
+    func runCommand(_ path: String, _ arguments: [String]) -> (output: String, status: Int32) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return ("", -1) }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (String(data: data, encoding: .utf8) ?? "", process.terminationStatus)
     }
 
     @objc func refresh() {
@@ -341,6 +462,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ]))
             }
         }
+
+        let wiredActive = defaultNetworkDevice == wiredDevice
+        let zteActive = defaultNetworkDevice == backupDevice
+        let wiredColor: NSColor = wiredLink.connected
+            ? (wiredActive ? .systemGreen : .systemOrange)
+            : .systemRed
+        let zteColor: NSColor = zteLink.connected
+            ? (zteActive ? .systemGreen : NSColor.white.withAlphaComponent(0.55))
+            : .systemRed
+        label.append(NSAttributedString(string: "\u{2009}有线", attributes: [
+            .foregroundColor: wiredColor,
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+        ]))
+        label.append(NSAttributedString(string: "\u{2009}ZTE", attributes: [
+            .foregroundColor: zteColor,
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+        ]))
         button.attributedTitle = label
 
         var tip = String(format: "CPU %.0f%%", cpuPercent)
@@ -352,6 +490,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 tip += " · 流量暂时读取失败"
             }
         }
+        tip += wiredLink.connected ? " · 有线在线" : " · 有线断线"
+        tip += zteLink.connected ? " · ZTE 在线" : " · ZTE 断线"
         button.toolTip = tip
     }
 
