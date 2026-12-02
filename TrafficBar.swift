@@ -228,7 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = menu
 
         refresh()
-        timer = Timer.scheduledTimer(timeInterval: 600, target: self, selector: #selector(refreshNow), userInfo: nil, repeats: true)
+        timer = Timer.scheduledTimer(timeInterval: 60, target: self, selector: #selector(refreshNow), userInfo: nil, repeats: true)
         _ = cpuReader.sample()
         cpuTimer = Timer.scheduledTimer(timeInterval: 1.0, target: self, selector: #selector(updateCPU), userInfo: nil, repeats: true)
         restartAnimationTimer(force: true)
@@ -401,7 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let msg = (obj["msg"] as? String) ?? "未知"
             statusLine.title = "流量读取失败：" + msg
             if let left = lastLeft {
-                setStatus(us: isUS, value: String(format: "%.0fG", left), pct: lastPct)
+                setStatus(us: isUS, value: String(format: "%.1fG", left), pct: lastPct)
                 leftItem.title = String(format: "上次：剩余 %.1f GB（已用 %.1f%%）", left, lastPct ?? 0)
             } else {
                 setStatus(us: isUS, value: "", pct: nil)
@@ -426,8 +426,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastPct = pct
         lastDays = days
         lastExpire = expire
-        setStatus(us: isUS, value: String(format: "%.0fG", left), pct: pct)
-        statusLine.title = String(format: "剩余 %.1f GB（已用 %.1f%%）", left, pct)
+        setStatus(us: isUS, value: String(format: "%.1fG", left), pct: pct)
+        let clock = DateFormatter()
+        clock.dateFormat = "HH:mm:ss"
+        statusLine.title = String(format: "剩余 %.1f GB（已用 %.1f%%）· %@ 刷新", left, pct, clock.string(from: Date()))
         if expire > 0 {
             let df = DateFormatter()
             df.dateFormat = "yyyy-MM-dd"
@@ -478,20 +480,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let networkNames = ["有线", "ZTE", "WiFi"]
-        let networkDevices = [wiredDevice, backupDevice, wifiDevice]
-        let networkLinks = [wiredLink, zteLink, wifiLink]
+        let networkColors: [NSColor] = [.systemGreen, .systemOrange, .systemRed]
         let networkIndex = networkLabelIndex % networkNames.count
-        let networkLink = networkLinks[networkIndex]
-        let networkColor: NSColor
-        if !networkLink.connected {
-            networkColor = .systemRed
-        } else if defaultNetworkDevice == networkDevices[networkIndex] {
-            networkColor = .systemGreen
-        } else {
-            networkColor = NSColor.white.withAlphaComponent(0.55)
-        }
         label.append(NSAttributedString(string: "\u{2009}" + networkNames[networkIndex], attributes: [
-            .foregroundColor: networkColor,
+            .foregroundColor: networkColors[networkIndex],
             .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
         ]))
         button.attributedTitle = label
